@@ -1,12 +1,7 @@
 from pathlib import Path
-import torch
-from torch.utils.data import DataLoader
-from transformers import (AutoModelForSequenceClassification, AutoTokenizer, DataCollatorWithPadding, set_seed)
-from src.relation_extraction.config import LABELS, LABEL_TO_ID, SEED
-from src.relation_extraction.evaluate import evaluate, official_f1
-from src.relation_extraction.nn.data_utils import load_jsonl
 
 MODEL = "bert-base-uncased"
+MAX_LEN = 128
 MARKERS = ("[E1]", "[/E1]", "[E2]", "[/E2]")
 DATA = Path("data/processed")
 
@@ -26,16 +21,35 @@ def build_marked_text(record):
 
 def encode(record, tokenizer):
     ids = tokenizer.encode(build_marked_text(record), add_special_tokens=False)
-    if len(ids) > 126:
+    window_size = MAX_LEN - 2
+
+    if len(ids) > window_size:
         positions = [ids.index(tokenizer.convert_tokens_to_ids(m)) for m in MARKERS]
         first, last = min(positions), max(positions)
-        if last - first + 1 > 126:
+
+        if last - first + 1 > window_size:
             raise ValueError(f"Entity pair exceeds BERT window in {record['id']}")
-        start = max(0, min((first + last - 125) // 2, len(ids) - 126))
-        ids = ids[start:start + 126]
+
+        centered_start = (first + last - (window_size - 1)) // 2
+        start = max(0, min(centered_start, len(ids) - window_size))
+        ids = ids[start:start + window_size]
+
     return {"input_ids": tokenizer.build_inputs_with_special_tokens(ids)}
 
 def main():
+    import torch
+    from torch.utils.data import DataLoader
+    from transformers import (
+        AutoModelForSequenceClassification,
+        AutoTokenizer,
+        DataCollatorWithPadding,
+        set_seed,
+    )
+
+    from src.relation_extraction.config import LABELS, LABEL_TO_ID, SEED
+    from src.relation_extraction.evaluate import evaluate, official_f1
+    from src.relation_extraction.nn.data_utils import load_jsonl
+
     set_seed(SEED)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     tokenizer = AutoTokenizer.from_pretrained(MODEL)
